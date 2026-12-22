@@ -1,0 +1,26 @@
+name: Prepare raw WebAssembly upload
+on:
+  push:
+    branches: ['orchestrator/wasm-transfer-19c5161']
+    paths: ['.github/workflows/prepare-wasm.yml', 'index.wasm.gz']
+permissions:
+  contents: write
+jobs:
+  inflate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Materialize exact WebAssembly object
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '4a7d609340e825984166363e130456cea9ca8a88b9df36c81d51f41eb684d24f  index.wasm.gz' | sha256sum --check
+          gzip -cd index.wasm.gz > index.wasm
+          echo 'ff9a6dd128625680e56144c68144397c3ae8118f7b4af23ade85e5adee4446e0  index.wasm' | sha256sum --check
+          test "$(git hash-object index.wasm)" = dcad917f2b5a35502bc70fe72ef34e540c31ebb1
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- index.wasm
+          git commit -m 'Materialize exact raw WASM for 19c5161e13640bc25b5f8c8adcaef5639e6b517c'
+          git push origin HEAD:refs/heads/orchestrator/wasm-transfer-19c5161
