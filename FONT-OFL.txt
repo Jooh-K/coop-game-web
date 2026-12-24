@@ -1,4 +1,4 @@
-Crosswind UI Korean: a renamed subset of Noto Sans CJK KR.
+Wharf UI Korean: a renamed subset of Noto Sans CJK KR.
 Original font copyright 2014–2021 Adobe (http://www.adobe.com/).
 Font only: SIL Open Font License 1.1.
 
