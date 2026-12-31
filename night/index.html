@@ -84,7 +84,11 @@ body {
 	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
 	line-height: 1.3;
 	margin: 0 2rem;
-	overflow: hidden;
+	box-sizing: border-box;
+	max-width: calc(100% - 4rem);
+	max-height: calc(100% - 2rem);
+	overflow-wrap: anywhere;
+	overflow: auto;
 	padding: 1rem;
 	text-align: center;
 	z-index: 1;
@@ -111,9 +115,8 @@ body {
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":5877020,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":19784564,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
-const engine = new Engine(GODOT_CONFIG);
 
 (function () {
 	const statusOverlay = document.getElementById('status');
@@ -158,8 +161,109 @@ const engine = new Engine(GODOT_CONFIG);
 		} else {
 			setStatusNotice('An unknown error occurred.');
 		}
+		// A full page reload resets the Engine singleton and any partial preload.
+		const detail = document.createElement('p');
+		detail.textContent = '게임 파일을 불러오지 못했습니다. 다시 시도해 주세요.';
+		detail.setAttribute('lang', 'ko');
+		statusNotice.prepend(detail);
+		statusNotice.setAttribute('role', 'alert');
+		const retry = document.createElement('button');
+		retry.type = 'button';
+		retry.id = 'status-retry';
+		retry.textContent = '다시 시도';
+		retry.setAttribute('lang', 'ko');
+		retry.style.cssText = 'display:block;margin:1rem auto 0;padding:.65rem 1.15rem;border:1px solid #fff;border-radius:.35rem;color:#fff;background:#49333b;font:inherit;cursor:pointer;';
+		retry.addEventListener('click', () => { window.location.reload(); }, {once: true});
+		statusNotice.appendChild(retry);
 		setStatusMode('notice');
 		initializing = false;
+		retry.focus();
+	}
+
+
+	// Verified transport-only split: exact official pack bytes, verified before boot.
+	const SPLIT_PACK = {"size":19784564,"sha256":"c818b1118f090584d66e3de2e660ee266a8077fec2c64230b7148ad56e7d3810","parts":[{"file":"index.pck.c818b1118f090584d66e3de2e660ee266a8077fec2c64230b7148ad56e7d3810.part1.bin","size":6594855},{"file":"index.pck.c818b1118f090584d66e3de2e660ee266a8077fec2c64230b7148ad56e7d3810.part2.bin","size":6594855},{"file":"index.pck.c818b1118f090584d66e3de2e660ee266a8077fec2c64230b7148ad56e7d3810.part3.bin","size":6594854}]};
+	const PACK_NAME = 'index.pck';
+	const WASM_SIZE = GODOT_CONFIG.fileSizes[GODOT_CONFIG.executable + '.wasm'];
+
+	function updateProgress(current, total) {
+		if (current > 0 && total > 0) {
+			statusProgress.value = current;
+			statusProgress.max = total;
+		} else {
+			statusProgress.removeAttribute('value');
+			statusProgress.removeAttribute('max');
+		}
+	}
+
+	async function loadExactSplitPack() {
+		// Fail closed on an unavailable cryptographic check; never fall back to stale index.pck.
+		if (!globalThis.isSecureContext || !globalThis.crypto || !globalThis.crypto.subtle) {
+			throw new Error('Verified split pack requires HTTPS or a secure local origin.');
+		}
+		const bytes = new Uint8Array(SPLIT_PACK.size);
+		let offset = 0;
+		for (const part of SPLIT_PACK.parts) {
+			// Content-addressed static siblings only. Never redirect outside the site.
+			const url = new URL(part.file, window.location.href);
+			if (url.origin !== window.location.origin) {
+				throw new Error('Invalid split pack origin.');
+			}
+			const response = await fetch(url, {credentials: 'same-origin', redirect: 'error', cache: 'no-store'});
+			if (response.status !== 200 || !response.body) {
+				throw new Error('Failed loading verified split pack part: ' + part.file);
+			}
+			const reader = response.body.getReader();
+			let received = 0;
+			try {
+				for (;;) {
+					const {done, value} = await reader.read();
+					if (done) break;
+					if (!(value instanceof Uint8Array) || received + value.byteLength > part.size || offset + value.byteLength > bytes.byteLength) {
+						await reader.cancel();
+						throw new Error('Invalid split pack part size: ' + part.file);
+					}
+					bytes.set(value, offset);
+					received += value.byteLength;
+					offset += value.byteLength;
+					updateProgress(offset, SPLIT_PACK.size + WASM_SIZE);
+				}
+			} finally {
+				reader.releaseLock();
+			}
+			if (received !== part.size) {
+				throw new Error('Truncated split pack part: ' + part.file);
+			}
+		}
+		if (offset !== bytes.byteLength) throw new Error('Invalid split pack total size.');
+		const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+		const hex = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+		if (hex !== SPLIT_PACK.sha256) {
+			throw new Error('Split pack SHA-256 verification failed.');
+		}
+		return bytes.buffer;
+	}
+
+	// The official Engine constructor and onProgress API are unchanged.
+	// Pack download/verification precedes WASM initialization to limit concurrent backing storage.
+	const engine = new Engine(Object.assign({}, GODOT_CONFIG, {
+		'onProgress': function (current, total) {
+			if (current > 0 && total > 0) {
+				updateProgress(SPLIT_PACK.size + current, SPLIT_PACK.size + total);
+			} else {
+				updateProgress(0, 0);
+			}
+		},
+	}));
+	async function startVerifiedSplitGame() {
+		let exactPack = await loadExactSplitPack();
+		await engine.preloadFile(exactPack, PACK_NAME);
+		exactPack = null; // preloader owns the single contiguous pack until Engine.start copies it into FS.
+		const load = Engine.load(GODOT_CONFIG.executable, WASM_SIZE);
+		await Promise.all([load, engine.init(GODOT_CONFIG.executable)]);
+		// Equivalent to startGame's original ['--main-pack', pack].concat(config.args).
+		// Do not call startGame: it would fetch the old direct PCK instead.
+		await engine.start({args: ['--main-pack', PACK_NAME].concat(GODOT_CONFIG.args)});
 	}
 
 	const missing = Engine.getMissingFeatures({
@@ -199,17 +303,7 @@ const engine = new Engine(GODOT_CONFIG);
 		}
 	} else {
 		setStatusMode('progress');
-		engine.startGame({
-			'onProgress': function (current, total) {
-				if (current > 0 && total > 0) {
-					statusProgress.value = current;
-					statusProgress.max = total;
-				} else {
-					statusProgress.removeAttribute('value');
-					statusProgress.removeAttribute('max');
-				}
-			},
-		}).then(() => {
+		startVerifiedSplitGame().then(() => {
 			setStatusMode('hidden');
 		}, displayFailureNotice);
 	}
